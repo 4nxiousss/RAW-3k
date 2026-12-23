@@ -1,0 +1,12 @@
+{
+  "background_color": "#000000",
+  "dir": "ltr",
+  "display": "standalone",
+  "name": "RAW-3K",
+  "orientation": "any",
+  "scope": "/",
+  "short_name": "RAW3K",
+  "start_url": "/",
+  "theme_color": "#000000",
+  "id": "RAW"
+}
