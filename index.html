@@ -1484,12 +1484,6 @@
     @keyframes raw3kLogoColor3 { 0% { stop-color:var(--accent-2); } 100% { stop-color:var(--accent-3); } }
 
 </style>
-<style>
-  html, body {
-    overscroll-behavior-y: contain;
-    overflow-y: auto;
-  }
-</style>
 
 </head>
 <body class="min-h-screen font-sans antialiased text-white selection:bg-white/20 selection:text-white">
@@ -7427,5 +7421,16 @@
 <script>
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 </script>
+
+    <script>
+  let startY = 0;
+  document.addEventListener('touchstart', e => { startY = e.touches[0].clientY; }, { passive: true });
+  document.addEventListener('touchmove', e => {
+    if (window.scrollY === 0 && e.touches[0].clientY > startY) {
+      e.preventDefault();
+    }
+  }, { passive: false });
+</script>
+
 </body>
 </html>
