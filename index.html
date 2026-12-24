@@ -83,6 +83,12 @@
       color: #ffffff;
     }
 
+    /* Stop browser pull-to-refresh at the viewport edge without changing
+       the body's scrolling behavior or the app's custom swipe handlers. */
+    html {
+      overscroll-behavior-y: contain;
+    }
+
     .ui-accent-btn {
       position: relative;
       background-image: var(--accent-grad-vivid);
@@ -7418,7 +7424,16 @@
 
 <link rel="manifest" href="manifest.json">
 <script>
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+  // Service workers require a secure HTTP(S) origin. Local Android file/content
+  // viewers expose origin "null"; skip registration there and avoid an
+  // unhandled promise rejection. PWA registration remains enabled on HTTPS.
+  if ('serviceWorker' in navigator && window.isSecureContext &&
+      (location.protocol === 'https:' || location.hostname === 'localhost' ||
+       location.hostname === '127.0.0.1')) {
+    navigator.serviceWorker.register('sw.js').catch((err) => {
+      console.warn('ServiceWorker registration skipped:', err);
+    });
+  }
 </script>
 
 
