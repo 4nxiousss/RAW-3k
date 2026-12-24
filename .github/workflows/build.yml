@@ -1,1 +1,36 @@
+name: Build EXE
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install tools
+        run: pip install pywebview pyinstaller pillow
+      - name: Build EXE
+        shell: pwsh
+        run: |
+          Set-Content app.py -Value @(
+            "import os, sys, webview",
+            "base = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))",
+            "webview.create_window('RAW-3k', os.path.join(base, 'index.html'), width=1100, height=750)",
+            "webview.start(http_server=True)"
+          )
+          if (Test-Path "icon.png") {
+            python -c "from PIL import Image; Image.open('icon.png').save('icon.ico')"
+            pyinstaller --onefile --noconsole --name "RAW-3k" --icon="icon.ico" --add-data "index.html;." app.py
+          } else {
+            pyinstaller --onefile --noconsole --name "RAW-3k" --add-data "index.html;." app.py
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RAW-3k-exe
+          path: dist/RAW-3k.exe
 
