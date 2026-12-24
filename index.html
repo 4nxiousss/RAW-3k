@@ -2166,7 +2166,7 @@
   <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
   <!-- Real DOM <audio> element so Android Media Session / notification shade shows the player -->
-  <audio id="deckAudioElement" preload="metadata" playsinline class="hidden"></audio>
+  <audio id="deckAudioElement" preload="auto" playsinline class="hidden"></audio>
 
   <!-- Shared SVG gradients for heart-outline favorite button -->
   <svg width="0" height="0" class="hidden" aria-hidden="true">
@@ -3159,7 +3159,9 @@
             try {
               // Request a larger playback-oriented output buffer to improve stability on mobile/background playback.
               // Browsers may clamp this hint; the actual latency is exposed by ctx.baseLatency/outputLatency.
-              ctx = new AudioCtx({ latencyHint: 0.25 });
+              // A slightly larger playback buffer favors continuity on mobile devices.
+              // The browser may clamp this hint to its supported output quantum.
+              ctx = new AudioCtx({ latencyHint: 0.35 });
             } catch (_) {
               ctx = new AudioCtx();
             }
@@ -3168,6 +3170,9 @@
             const deckEl = getDeckAudioElement();
             if (deckEl) {
               try {
+                // Ask the browser to keep media data ready before playback/backgrounding.
+                deckEl.preload = 'auto';
+                deckEl.setAttribute('playsinline', '');
                 deckEl.preservesPitch = false;
                 deckEl.mozPreservesPitch = false;
                 deckEl.webkitPreservesPitch = false;
@@ -6524,7 +6529,9 @@
         }
 
         // Keep spectrum rendering lighter so the audio thread has more headroom.
-        if (nowMs - state.lastSpectrumMs >= 33) { state.lastSpectrumMs = nowMs; drawSpectrum(nowMs); }
+        // Slightly lower decorative analyzer refresh rate to leave more main-thread
+        // headroom for audio/UI work on mobile hardware (audio timing is unaffected).
+        if (nowMs - state.lastSpectrumMs >= 40) { state.lastSpectrumMs = nowMs; drawSpectrum(nowMs); }
         if (!state.isBackgroundSuspended && !document.hidden) {
           state.loopRafId = requestAnimationFrame(animationLoop);
         } else {
@@ -7033,6 +7040,13 @@
           if (state.ctx && state.ctx.state === 'suspended' && (state.isPlaying || state.isBraking)) {
             state.ctx.resume().then(updateCtxBadge).catch(() => {});
           }
+          // Some mobile browsers pause the media element while the tab is frozen.
+          // Resume only when the app's own transport state still says it is playing.
+          const returningAudio = getDeckAudioElement();
+          if (state.isPlaying && !state.isBraking && returningAudio && returningAudio.src && returningAudio.paused) {
+            const resumePromise = returningAudio.play();
+            if (resumePromise && typeof resumePromise.catch === 'function') resumePromise.catch(() => {});
+          }
           syncMediaSessionPlayback(Boolean(state.isPlaying && !state.isBraking), true);
           resyncTonearmToState();
         });
@@ -7049,6 +7063,13 @@
           requestAnimationFrame(() => restoreVisualDeckAfterBackground());
           if (state.ctx && state.ctx.state === 'suspended' && (state.isPlaying || state.isBraking)) {
             state.ctx.resume().then(updateCtxBadge).catch(() => {});
+          }
+          // Some mobile browsers pause the media element while the tab is frozen.
+          // Resume only when the app's own transport state still says it is playing.
+          const returningAudio = getDeckAudioElement();
+          if (state.isPlaying && !state.isBraking && returningAudio && returningAudio.src && returningAudio.paused) {
+            const resumePromise = returningAudio.play();
+            if (resumePromise && typeof resumePromise.catch === 'function') resumePromise.catch(() => {});
           }
           syncMediaSessionPlayback(Boolean(state.isPlaying && !state.isBraking), true);
           resyncTonearmToState();
