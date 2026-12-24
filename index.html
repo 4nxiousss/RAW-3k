@@ -4,7 +4,7 @@
     <link rel="manifest" href="manifest.json">
 
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>RAW-3k — Онлайн-плеер с EQ и пластинкой</title>
   <script>
     /* Apply the saved accent before first paint to prevent the default-orange flash. */
@@ -81,6 +81,15 @@
         radial-gradient(circle at 86% 12%, var(--deck-bg-b), transparent 42%),
         linear-gradient(180deg, #090d16 0%, #05070c 100%);
       color: #ffffff;
+    }
+
+    /* iOS Safari: keep existing layout/effects, but reduce repaint work and
+       make controls reliably respond to direct finger input. */
+    @supports (-webkit-touch-callout: none) {
+      html, body { -webkit-text-size-adjust: 100%; }
+      button, input, select, textarea, [role="button"] { -webkit-tap-highlight-color: transparent; }
+      #vinylDisc, #tonearm, #playBtn, .is-playing-glow { -webkit-backface-visibility: hidden; backface-visibility: hidden; }
+      #vinylDisc { transform: translateZ(0); }
     }
 
     /* Stop browser pull-to-refresh at the viewport edge without changing
@@ -2166,7 +2175,7 @@
   <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
   <!-- Real DOM <audio> element so Android Media Session / notification shade shows the player -->
-  <audio id="deckAudioElement" preload="metadata" playsinline class="hidden"></audio>
+  <audio id="deckAudioElement" preload="auto" playsinline webkit-playsinline="true" class="hidden"></audio>
 
   <!-- Shared SVG gradients for heart-outline favorite button -->
   <svg width="0" height="0" class="hidden" aria-hidden="true">
@@ -2189,6 +2198,9 @@
   <script>
     window.addEventListener('DOMContentLoaded', function () {
       const $ = (id) => document.getElementById(id);
+      // Capture-phase unlock is intentionally lightweight; Android behavior is unchanged.
+      document.addEventListener('pointerdown', resumeAudioFromGesture, { capture: true, passive: true });
+      document.addEventListener('touchend', resumeAudioFromGesture, { capture: true, passive: true });
 
       const GRADIENT_THEMES = {
         orange: { id: 'orange', label: 'Classic Orange', accent: '#ff5500', accent2: '#ffb020', accent3: '#ff1e8a', glow: 'rgba(255, 85, 0, 0.38)', bgA: 'rgba(255, 85, 0, 0.18)', bgB: 'rgba(255, 176, 32, 0.11)', gradientCss: 'linear-gradient(135deg, #ff1e8a 0%, #ff5500 52%, #ffb020 100%)' },
@@ -2443,6 +2455,25 @@
       function getDeckAudioElement() {
         if (!state.deckAudio) state.deckAudio = $('deckAudioElement');
         return state.deckAudio;
+      }
+
+      // iOS Safari suspends Web Audio aggressively. Resume only from a real
+      // user gesture and keep the media element eligible for native playback.
+      const IS_IOS_WEBKIT = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      function resumeAudioFromGesture() {
+        try {
+          const audio = getDeckAudioElement();
+          if (audio) {
+            audio.setAttribute('playsinline', '');
+            audio.setAttribute('webkit-playsinline', '');
+            audio.preload = 'auto';
+          }
+          if (state.ctx && state.ctx.state !== 'running') {
+            const resumePromise = state.ctx.resume();
+            if (resumePromise && typeof resumePromise.catch === 'function') resumePromise.catch(() => {});
+          }
+        } catch (_) {}
       }
 
       function ensureDeckMediaSourceConnected(ctx) {
@@ -3916,6 +3947,9 @@
 
         const startNow = () => {
           if (token !== state.transportToken) return;
+          if (ctx.state !== 'running') {
+            try { const rp = ctx.resume(); if (rp && rp.catch) rp.catch(() => {}); } catch (_) {}
+          }
           hardStopAudioNodes(ctx);
           state.currentTrackIndex = index;
           state.bufferOffset = startOffset !== null ? startOffset : state.bufferOffset;
@@ -3962,8 +3996,20 @@
                 audio.defaultPlaybackRate = 1.0;
                 audio.playbackRate = initialRate;
               } catch (_) {}
-              const p = audio.play();
-              if (p && typeof p.catch === 'function') p.catch((err) => logMsg(`audio.play: ${err.message}`, true));
+              const startElementPlayback = () => {
+                if (token !== state.transportToken) return;
+                const p = audio.play();
+                if (p && typeof p.catch === 'function') p.catch((err) => logMsg(`audio.play: ${err.message}`, true));
+              };
+              if (ctx.state !== 'running') {
+                // Request resume and call HTMLMediaElement.play() immediately;
+                // waiting for the resume promise can lose iOS user activation.
+                try {
+                  const rp = ctx.resume();
+                  if (rp && typeof rp.catch === 'function') rp.catch((err) => logMsg(`AudioContext resume: ${err.message}`, true));
+                } catch (_) {}
+              }
+              startElementPlayback();
             };
             if (audio.readyState >= 1) applySeekAndPlay();
             else audio.addEventListener('loadedmetadata', applySeekAndPlay, { once: true });
@@ -6524,7 +6570,7 @@
         }
 
         // Keep spectrum rendering lighter so the audio thread has more headroom.
-        if (nowMs - state.lastSpectrumMs >= 33) { state.lastSpectrumMs = nowMs; drawSpectrum(nowMs); }
+        if (nowMs - state.lastSpectrumMs >= (IS_IOS_WEBKIT ? 50 : 33)) { state.lastSpectrumMs = nowMs; drawSpectrum(nowMs); }
         if (!state.isBackgroundSuspended && !document.hidden) {
           state.loopRafId = requestAnimationFrame(animationLoop);
         } else {
@@ -7033,6 +7079,8 @@
           if (state.ctx && state.ctx.state === 'suspended' && (state.isPlaying || state.isBraking)) {
             state.ctx.resume().then(updateCtxBadge).catch(() => {});
           }
+          const foregroundAudio = getDeckAudioElement();
+          if (foregroundAudio) { foregroundAudio.setAttribute('playsinline', ''); foregroundAudio.setAttribute('webkit-playsinline', ''); }
           syncMediaSessionPlayback(Boolean(state.isPlaying && !state.isBraking), true);
           resyncTonearmToState();
         });
