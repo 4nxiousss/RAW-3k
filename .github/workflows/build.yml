@@ -20,8 +20,10 @@ jobs:
           Set-Content app.py -Value @(
             "import os, sys, webview",
             "base = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))",
+            "storage = os.path.join(os.environ.get('LOCALAPPDATA', os.path.expanduser('~')), 'RAW-3k')",
+            "os.makedirs(storage, exist_ok=True)",
             "webview.create_window('RAW-3k', os.path.join(base, 'index.html'), width=1100, height=750)",
-            "webview.start(http_server=True)"
+            "webview.start(http_server=True, private_mode=False, storage_path=storage)"
           )
           if (Test-Path "icon.png") {
             python -c "from PIL import Image; Image.open('icon.png').save('icon.ico')"
@@ -33,4 +35,5 @@ jobs:
         with:
           name: RAW-3k-exe
           path: dist/RAW-3k.exe
+
 
