@@ -1555,6 +1555,7 @@
           <span>Текст песни</span>
           <input id="docFileInput" type="file" accept=".txt,text/plain" class="hidden" />
         </label>
+        <button id="downloadProcessedMp3Btn" type="button" class="px-3.5 py-2 rounded-xl bg-studio-850 hover:bg-studio-700 border border-studio-700 text-xs font-mono text-emerald-300 transition shrink-0" title="Скачать MP3 с текущими DSP-настройками">↓ MP3</button>
         <button id="toggleDebugBtn" type="button" class="px-3.5 py-2 rounded-xl bg-studio-850 hover:bg-studio-700 border border-studio-700 text-xs font-mono text-cyan-300 transition shrink-0">Лог</button>
       </div>
     </header>
@@ -6575,7 +6576,133 @@
         return nextIndex;
       }
 
+
+      async function downloadProcessedMp3() {
+        const btn = $('downloadProcessedMp3Btn');
+        const track = state.tracks[state.currentTrackIndex];
+        if (!track) { showToast('Сначала выберите трек', 'error'); return; }
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ MP3'; }
+        try {
+          // Decode the original source without interrupting playback.
+          let sourceBuffer = track.buffer;
+          if (!sourceBuffer) {
+            if (!track.audioUrl) throw new Error('Нет аудиоданных трека');
+            const response = await fetch(track.audioUrl);
+            if (!response.ok) throw new Error('Не удалось прочитать аудиофайл');
+            const bytes = await response.arrayBuffer();
+            const decodeCtx = new (window.AudioContext || window.webkitAudioContext)();
+            try { sourceBuffer = await decodeCtx.decodeAudioData(bytes.slice(0)); }
+            finally { await decodeCtx.close().catch(() => {}); }
+          }
+          if (!sourceBuffer) throw new Error('Не удалось декодировать трек');
+
+          const rate = computePlaybackRate();
+          const tail = state.reverbMix > 0.001 ? 2.6 : 0;
+          const outRate = sourceBuffer.sampleRate;
+          const outLength = Math.ceil((sourceBuffer.duration / rate + tail) * outRate);
+          const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+          if (!Offline) throw new Error('Браузер не поддерживает офлайн-обработку');
+          const offline = new Offline(Math.min(2, sourceBuffer.numberOfChannels), outLength, outRate);
+          const src = offline.createBufferSource();
+          src.buffer = sourceBuffer;
+          src.playbackRate.value = rate;
+
+          let node = src;
+          // Apply the active 9-band EQ values as they are currently set.
+          (state.eqFilters || []).forEach((liveFilter, i) => {
+            if (!liveFilter) return;
+            const f = offline.createBiquadFilter();
+            f.type = liveFilter.type || 'peaking';
+            f.frequency.value = liveFilter.frequency.value;
+            f.Q.value = liveFilter.Q.value;
+            f.gain.value = liveFilter.gain.value;
+            node.connect(f); node = f;
+          });
+          const dry = offline.createGain();
+          dry.gain.value = Math.max(0.25, 1 - state.reverbMix * 0.45);
+          node.connect(dry); dry.connect(offline.destination);
+          if (state.reverbMix > 0.001) {
+            const conv = offline.createConvolver();
+            conv.buffer = createImpulseBuffer(offline, 2.4, 2.4);
+            const wet = offline.createGain(); wet.gain.value = state.reverbMix;
+            node.connect(conv); conv.connect(wet); wet.connect(offline.destination);
+          }
+          src.start(0);
+          const rendered = await offline.startRendering();
+
+          // lamejs is loaded only when exporting; playback itself has no dependency on it.
+          if (!window.lamejs) {
+            await new Promise((resolve, reject) => {
+              const sc = document.createElement('script');
+              sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/lamejs/1.2.1/lame.min.js';
+              sc.onload = resolve; sc.onerror = () => reject(new Error('Не удалось загрузить MP3-кодировщик (нужен интернет)'));
+              document.head.appendChild(sc);
+            });
+          }
+          const channels = Math.min(2, rendered.numberOfChannels);
+          const encoder = new lamejs.Mp3Encoder(channels, rendered.sampleRate, 192);
+          const left = rendered.getChannelData(0);
+          const right = channels > 1 ? rendered.getChannelData(1) : left;
+          const chunkSize = 1152, mp3 = [];
+          const toInt16 = (data, start, end) => {
+            const out = new Int16Array(end - start);
+            for (let i = start; i < end; i++) {
+              const v = Math.max(-1, Math.min(1, data[i]));
+              out[i-start] = v < 0 ? v * 32768 : v * 32767;
+            }
+            return out;
+          };
+          for (let i = 0; i < left.length; i += chunkSize) {
+            const end = Math.min(i + chunkSize, left.length);
+            const l = toInt16(left, i, end), r = channels > 1 ? toInt16(right, i, end) : l;
+            const chunk = channels > 1 ? encoder.encodeBuffer(l, r) : encoder.encodeBuffer(l);
+            if (chunk.length) mp3.push(new Uint8Array(chunk));
+          }
+          const last = encoder.flush(); if (last.length) mp3.push(new Uint8Array(last));
+
+          // ID3v2.3 title/artist tags plus embedded cover when available.
+          const encText = value => new Uint8Array([0, ...new TextEncoder().encode(String(value || ''))]);
+          const frames = [];
+          const frame = (id, payload) => {
+            const size = payload.length;
+            frames.push(new TextEncoder().encode(id), new Uint8Array([(size>>>24)&255,(size>>>16)&255,(size>>>8)&255,size&255,0,0]), payload);
+          };
+          frame('TIT2', encText(track.title || 'RAW-3k'));
+          frame('TPE1', encText(track.artist || 'RAW-3k'));
+          try {
+            let cover = getTrackCoverSrc(track);
+            if (!cover) { const cv = await ensureTrackCoverCanvas(track); if (cv) cover = cv.toDataURL('image/jpeg', 0.9); }
+            if (cover && /^data:image\//.test(cover)) {
+              const blob = await (await fetch(cover)).blob();
+              const pic = new Uint8Array(await blob.arrayBuffer());
+              const mime = blob.type || 'image/jpeg';
+              const mimeBytes = new TextEncoder().encode(mime + '\0');
+              const desc = new Uint8Array([0]);
+              const payload = new Uint8Array(1 + mimeBytes.length + 1 + desc.length + pic.length);
+              let o=0; payload[o++]=3; payload.set(mimeBytes,o); o+=mimeBytes.length; payload[o++]=3; payload.set(desc,o); o+=desc.length; payload.set(pic,o);
+              frame('APIC', payload);
+            }
+          } catch (_) {}
+          const bodyLen = frames.reduce((n,a)=>n+a.length,0);
+          const sync = n => new Uint8Array([(n>>21)&127,(n>>14)&127,(n>>7)&127,n&127]);
+          const tag = new Uint8Array(10 + bodyLen); tag.set([73,68,51,3,0,0],0); tag.set(sync(bodyLen),6);
+          let pos=10; frames.forEach(a=>{tag.set(a,pos);pos+=a.length;});
+          const safe = (track.title || 'RAW-3k').replace(/[\\/:*?"<>|]+/g,'_');
+          const file = new Blob([tag, ...mp3], {type:'audio/mpeg'});
+          const url = URL.createObjectURL(file), a = document.createElement('a');
+          a.href=url; a.download=safe + ' [RAW-3k DSP].mp3'; document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(()=>URL.revokeObjectURL(url), 60000);
+          showToast('MP3 с текущими настройками готов', 'success');
+        } catch (err) {
+          console.error('MP3 export:', err);
+          showToast(err && err.message ? err.message : 'Ошибка экспорта MP3', 'error');
+        } finally {
+          if (btn) { btn.disabled = false; btn.textContent = '↓ MP3'; }
+        }
+      }
+
       function bindEvents() {
+        $('downloadProcessedMp3Btn')?.addEventListener('click', downloadProcessedMp3);
         // Debug drawer controls and rich runtime error capture (isolated from player UI).
         const debugDrawer = $('debugDrawer');
         const debugLogBox = $('debugLogBox');
